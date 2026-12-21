@@ -683,6 +683,19 @@
       box-shadow: inset 2px 2px 0 #ffffff, inset -2px -2px 0 #373737, 0 0 10px rgba(255,255,255,0.55) !important;
       z-index: 2;
     }
+    #lowHpVignette {
+      position: fixed; inset: 0; pointer-events: none; z-index: 8;
+      background: radial-gradient(circle at center, transparent 52%, rgba(160, 12, 12, 0.58) 100%);
+      opacity: 0; transition: opacity 0.25s ease;
+    }
+    #toolInfoHud {
+      position: fixed; left: 50%; bottom: 118px; transform: translateX(-50%);
+      pointer-events: none; z-index: 22;
+      background: rgba(15, 23, 42, 0.72); border: 1px solid rgba(255, 255, 255, 0.22);
+      color: #f8fafc; font-size: 12px; font-weight: 700; letter-spacing: 0.4px;
+      padding: 4px 12px; border-radius: 999px; backdrop-filter: blur(4px);
+      text-shadow: 1px 1px 0 #000; display: none; white-space: nowrap;
+    }
     .enchanted-glint {
       position: absolute; inset: 2px; pointer-events: none;
       background: linear-gradient(135deg, rgba(168,85,247,0.08) 0%, rgba(192,132,252,0.42) 50%, rgba(168,85,247,0.08) 100%);
@@ -737,6 +750,7 @@
   <div id="lavaOverlay"></div>
   <div id="portalOverlay"></div>
   <div id="damageOverlay"></div>
+  <div id="lowHpVignette"></div>
   <div id="worldLoadingOverlay" class="dirt-bg hidden">
     <div id="worldLoadingTitle" style="font-size:20px;letter-spacing:1px;">ワールドを生成中...</div>
     <div class="loading-bar-outer"><div id="worldLoadingBarFill"></div></div>
@@ -763,6 +777,7 @@
     </div>
     <div id="chatLog"></div>
     <div id="heldItemLabel"></div>
+    <div id="toolInfoHud"></div>
 
     <div id="survivalBars">
       <div class="bars-row">
@@ -3195,6 +3210,78 @@
         }
       }
 
+      // C418インスパイア・プロシージャル環境ピアノBGM (外部音声ファイル不要・Web Audio合成)
+      let ambientMusicTimer = 9.0;
+      const AMBIENT_PHRASES = [
+        [261.63, 329.63, 392.00, 493.88, 392.00], // Cmaj7
+        [220.00, 261.63, 329.63, 392.00, 329.63], // Am7
+        [174.61, 220.00, 261.63, 329.63, 293.66], // Fmaj7 -> D
+        [196.00, 246.94, 293.66, 392.00, 329.63], // G6 -> E
+        [293.66, 349.23, 440.00, 523.25, 440.00]  // Dm7
+      ];
+      function playPianoNote(ctx, freq, startOffset, dur, vol) {
+        const now = ctx.currentTime + startOffset;
+        const osc1 = ctx.createOscillator();
+        const osc2 = ctx.createOscillator();
+        const flt = ctx.createBiquadFilter();
+        const g = ctx.createGain();
+        osc1.type = 'triangle'; osc1.frequency.setValueAtTime(freq, now);
+        osc2.type = 'sine'; osc2.frequency.setValueAtTime(freq * 2.0, now);
+        flt.type = 'lowpass'; flt.frequency.setValueAtTime(1450, now);
+        flt.frequency.exponentialRampToValueAtTime(420, now + dur);
+        g.gain.setValueAtTime(0.0001, now);
+        g.gain.linearRampToValueAtTime(vol, now + 0.04);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + dur);
+        const g2 = ctx.createGain(); g2.gain.value = 0.22;
+        osc1.connect(flt); osc2.connect(g2); g2.connect(flt);
+        flt.connect(g); g.connect(ctx.destination);
+        osc1.start(now); osc2.start(now);
+        osc1.stop(now + dur + 0.05); osc2.stop(now + dur + 0.05);
+      }
+      function updateAmbientMusic(dt) {
+        if (settings.volume <= 0 || document.visibilityState !== 'visible' || !audioCtx || audioCtx.state !== 'running') return;
+        if (titleScreenOpen || player.dead) return;
+        ambientMusicTimer -= dt;
+        if (ambientMusicTimer > 0) return;
+        ambientMusicTimer = 24 + Math.random() * 22;
+        const phrase = AMBIENT_PHRASES[Math.floor(Math.random() * AMBIENT_PHRASES.length)];
+        const baseVol = Math.min(0.085, 0.065 * settings.volume);
+        const shift = dimension === 'nether' ? 0.75 : 1.0;
+        let t = 0;
+        for (let i = 0; i < phrase.length; i++) {
+          playPianoNote(audioCtx, phrase[i] * shift, t, 3.6 + Math.random() * 1.4, baseVol * (i === 0 ? 1.0 : 0.82));
+          if (i === 0) playPianoNote(audioCtx, phrase[0] * 0.5 * shift, t, 4.8, baseVol * 0.65);
+          t += 1.45 + Math.random() * 0.95;
+        }
+      }
+      function playTeleportSound() {
+        const ctx = ensureAudio();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const g = ctx.createGain();
+        osc.type = 'sine';
+        osc.frequency.setValueAtTime(520, now);
+        osc.frequency.exponentialRampToValueAtTime(140, now + 0.28);
+        g.gain.setValueAtTime(0.18 * settings.volume, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.30);
+        osc.connect(g); g.connect(ctx.destination);
+        osc.start(now); osc.stop(now + 0.32);
+      }
+      function playBoneMealSound() {
+        const ctx = ensureAudio();
+        if (!ctx) return;
+        const now = ctx.currentTime;
+        [587.3, 783.9, 1046.5].forEach((f, idx) => {
+          const osc = ctx.createOscillator(); const g = ctx.createGain();
+          osc.type = 'triangle'; osc.frequency.setValueAtTime(f, now + idx * 0.05);
+          g.gain.setValueAtTime(0.11 * settings.volume, now + idx * 0.05);
+          g.gain.exponentialRampToValueAtTime(0.001, now + idx * 0.05 + 0.16);
+          osc.connect(g); g.connect(ctx.destination);
+          osc.start(now + idx * 0.05); osc.stop(now + idx * 0.05 + 0.18);
+        });
+      }
+
       function playNoiseBurst(duration, freq, q, gainVal, type = 'bandpass') {
         const ctx = ensureAudio();
         if (!ctx) return;
@@ -3815,6 +3902,27 @@
         ambientLight.intensity = (0.18 + dayFactor * 0.46) * rainDim * brightBoost;
         hemiLight.intensity = (0.10 + dayFactor * 0.26) * rainDim;
         dirLight.intensity = (0.06 + dayFactor * 0.68) * rainDim;
+        // 朝日・夕焼けゴールド＆月光ブルーの動的ディレクショナル光色
+        if (sunsetFactor > 0.05) {
+          dirLight.color.setRGB(1.0, 0.78 + (1 - sunsetFactor) * 0.22, 0.56 + (1 - sunsetFactor) * 0.44);
+        } else if (dayFactor < 0.25) {
+          dirLight.color.setRGB(0.66, 0.76, 1.0);
+        } else {
+          dirLight.color.setRGB(1.0, 0.99, 0.95);
+        }
+        // 水中・溶岩中フォグのリアルタイム切替
+        const eyeBlockId = getBlock(Math.floor(player.x), Math.floor(player.y + player.currentEyeHeight), Math.floor(player.z));
+        if (eyeBlockId === 11) {
+          scene.fog.color.setHex(0x133c72);
+          scene.fog.near = 2; scene.fog.far = 24;
+        } else if (eyeBlockId === 32) {
+          scene.fog.color.setHex(0xa82408);
+          scene.fog.near = 1; scene.fog.far = 9;
+        } else {
+          scene.fog.color.copy(skyColor);
+          const rdFog = Math.max(48, settings.renderDistance * 16);
+          scene.fog.near = rdFog * 0.35; scene.fog.far = rdFog * 1.12;
+        }
         starMat.opacity = weather === 'rain' ? 0 : Math.max(0, 0.88 - dayFactor * 1.45);
         cloudGroup.visible = settings.clouds !== 'off';
         cloudGroup.scale.y = settings.clouds === 'fast' ? 0.12 : 1.0;
@@ -4143,10 +4251,31 @@
                   const ao = def.emissive ? 3 : computeVertexAO(x, y, z, f.n, v);
                   aos.push(ao);
                   let depthShade = 1.0;
-                  if (!def.emissive && y < 0) {
-                    const depthFactor = Math.min(1, (-y) / 18);
-                    const minCaveLight = 0.28 + settings.brightness * 0.34;
-                    depthShade = 1.0 - depthFactor * (1.0 - minCaveLight);
+                  let warmGlow = 0, coolGlow = 0;
+                  if (!def.emissive) {
+                    if (y < 0) {
+                      const depthFactor = Math.min(1, (-y) / 18);
+                      const minCaveLight = 0.28 + settings.brightness * 0.34;
+                      depthShade = 1.0 - depthFactor * (1.0 - minCaveLight);
+                    }
+                    // 隣接ブロックの発光(松明/グロウストーン/溶岩/シーランタン/マグマ)を頂点カラーへベイク
+                    if (nid === 17 || nid === 12 || nid === 32 || nid === 248 || nid === 61) warmGlow = 1.0;
+                    else if (nid === 236) coolGlow = 1.0;
+                    else if (y < 6) {
+                      const lxA = x + nx, lyA = y + ny, lzA = z + nz;
+                      const n1 = fastGet(lxA + 1, lyA, lzA), n2 = fastGet(lxA - 1, lyA, lzA);
+                      const n3 = fastGet(lxA, lyA + 1, lzA), n4 = fastGet(lxA, lyA - 1, lzA);
+                      const n5 = fastGet(lxA, lyA, lzA + 1), n6 = fastGet(lxA, lyA, lzA - 1);
+                      if (n1 === 17 || n2 === 17 || n3 === 17 || n4 === 17 || n5 === 17 || n6 === 17 ||
+                          n1 === 12 || n2 === 12 || n3 === 12 || n4 === 12 || n5 === 12 || n6 === 12 ||
+                          n1 === 32 || n2 === 32 || n3 === 32 || n4 === 32 || n5 === 32 || n6 === 32 ||
+                          n1 === 248 || n2 === 248 || n3 === 248 || n4 === 248 || n5 === 248 || n6 === 248) {
+                        warmGlow = 0.62;
+                      } else if (n1 === 236 || n2 === 236 || n3 === 236 || n4 === 236 || n5 === 236 || n6 === 236) {
+                        coolGlow = 0.65;
+                      }
+                    }
+                    if (warmGlow > 0 || coolGlow > 0) depthShade = Math.max(depthShade, 0.72 + Math.max(warmGlow, coolGlow) * 0.28);
                   }
                   const bright = def.emissive ? 1.0 : (f.shade * AO_CURVE[ao] * depthShade);
                   let trC = 1, tgC = 1, tbC = 1;
@@ -4156,6 +4285,8 @@
                     else if (id === 7) { trC = bt.f[0]; tgC = bt.f[1]; tbC = bt.f[2]; }
                     else if (id === 11) { trC = bt.w[0]; tgC = bt.w[1]; tbC = bt.w[2]; }
                   }
+                  if (warmGlow > 0) { trC *= (1 + warmGlow * 0.16); tgC *= (1 + warmGlow * 0.06); tbC *= (1 - warmGlow * 0.10); }
+                  else if (coolGlow > 0) { trC *= (1 - coolGlow * 0.06); tgC *= (1 + coolGlow * 0.08); tbC *= (1 + coolGlow * 0.14); }
                   bucket.col.push(Math.min(1, bright * trC), Math.min(1, bright * tgC), Math.min(1, bright * tbC));
                 }
 
@@ -4373,16 +4504,66 @@
         }
       }
 
+      const pearlMat = new THREE.MeshBasicMaterial({ color: 0x14b8a6 });
+      const portalFxMat = new THREE.MeshBasicMaterial({ color: 0xa855f7 });
+      const boneMealFxMat = new THREE.MeshBasicMaterial({ color: 0x4ade80 });
+      const splashFxMat = new THREE.MeshBasicMaterial({ color: 0x93c5fd });
+      const snowFxMat = new THREE.MeshBasicMaterial({ color: 0xf8fafc });
+      const leafFxMat = new THREE.MeshBasicMaterial({ color: 0x86efac });
+      const pearlGeo = new THREE.SphereGeometry(0.14, 8, 8);
+      const enderPearls = [];
+
       let torchFxTimer = 0;
+      let ambientFxTimer = 0;
       function updateParticles(dt) {
         torchFxTimer += dt;
-        if (torchFxTimer >= 0.25 && lightPositions.size > 0) {
+        if (torchFxTimer >= 0.25 && lightPositions.size > 0 && particles.length < 160) {
           torchFxTimer = 0;
           for (const k of lightPositions) {
             const [x, y, z] = k.split(',').map(Number);
-            if (getBlock(x, y, z) === 17 && Math.hypot(x - player.x, z - player.z) < 20 && Math.random() < 0.45) {
-              spawnFxParticles(x + 0.5, y + 0.72, z + 0.5, flameMat, 1, 0.5, -1.2);
+            const bid = getBlock(x, y, z);
+            if ((bid === 17 || bid === 248) && Math.hypot(x - player.x, z - player.z) < 20 && Math.random() < 0.42) {
+              spawnFxParticles(x + 0.5, y + (bid === 17 ? 0.72 : 1.05), z + 0.5, flameMat, 1, 0.5, -1.2);
             }
+          }
+        }
+        // バイオーム＆水中の環境パーティクル (軽量・上限160個制御)
+        ambientFxTimer += dt;
+        if (ambientFxTimer >= 0.22 && particles.length < 140 && isPlayingActive()) {
+          ambientFxTimer = 0;
+          if (player.headInWater) {
+            spawnFxParticles(player.x + (Math.random() - 0.5) * 6, player.y + Math.random() * 2, player.z + (Math.random() - 0.5) * 6, splashFxMat, 1, 0.25, -1.6);
+          } else if (dimension === 'nether') {
+            spawnFxParticles(player.x + (Math.random() - 0.5) * 14, player.y + Math.random() * 5, player.z + (Math.random() - 0.5) * 14, flameMat, 1, 0.4, -0.5);
+          } else {
+            const curB = getCachedBiomeAt(Math.floor(player.x), Math.floor(player.z));
+            if (curB === 'snowy_plains' || curB === 'taiga') {
+              spawnFxParticles(player.x + (Math.random() - 0.5) * 16, player.y + 6 + Math.random() * 4, player.z + (Math.random() - 0.5) * 16, snowFxMat, 1, 0.35, 0.9);
+            } else if ((curB === 'forest' || curB === 'birch_forest' || curB === 'jungle') && Math.random() < 0.5) {
+              spawnFxParticles(player.x + (Math.random() - 0.5) * 14, player.y + 5 + Math.random() * 4, player.z + (Math.random() - 0.5) * 14, leafFxMat, 1, 0.45, 0.55);
+            }
+          }
+        }
+        // エンダーパール飛翔＆テレポート判定
+        for (let i = enderPearls.length - 1; i >= 0; i--) {
+          const ep = enderPearls[i];
+          ep.life -= dt;
+          ep.vy -= 18 * dt;
+          ep.x += ep.vx * dt; ep.y += ep.vy * dt; ep.z += ep.vz * dt;
+          ep.mesh.position.set(ep.x, ep.y, ep.z);
+          const hitSolid = BLOCKS[getBlock(Math.floor(ep.x), Math.floor(ep.y), Math.floor(ep.z))]?.solid;
+          if (hitSolid || ep.life <= 0) {
+            if (hitSolid && !player.dead) {
+              player.x = ep.x - ep.vx * dt * 1.5;
+              player.y = Math.floor(ep.y) + 1.05;
+              player.z = ep.z - ep.vz * dt * 1.5;
+              player.vy = 0; player.fallPeakY = player.y;
+              spawnFxParticles(player.x, player.y + 0.8, player.z, portalFxMat, 14, 3.6, 1.5);
+              playTeleportSound();
+              damagePlayer(5, 'プレイヤーはエンダーパールで地面に激突した', false);
+            }
+            scene.remove(ep.mesh);
+            enderPearls.splice(i, 1);
           }
         }
         for (let i = particles.length - 1; i >= 0; i--) {
@@ -6711,7 +6892,8 @@
         health: 20, maxHealth: 20, hunger: 20, saturation: 5.0, exhaustion: 0,
         air: 20, xp: 0, level: 0, attackTimer: 1.0, invulnTimer: 0,
         armor: { head: null, chest: null, legs: null, feet: null },
-        regenTimer: 0, drownTimer: 0, fallPeakY: 0, hurtTilt: 0, dead: false
+        regenTimer: 0, drownTimer: 0, fallPeakY: 0, hurtTilt: 0, dead: false,
+        absorption: 0, absorptionTimer: 0, goldenRegenTimer: 0, goldenRegenTick: 0
       };
 
       const keys = {};
@@ -6722,6 +6904,8 @@
 
       const waterOverlay = document.getElementById('waterOverlay');
       const damageOverlay = document.getElementById('damageOverlay');
+      const lowHpVignetteEl = document.getElementById('lowHpVignette');
+      const toolInfoHudEl = document.getElementById('toolInfoHud');
       const attackCooldownBarEl = document.getElementById('attackCooldownBar');
       const attackCooldownFillEl = document.getElementById('attackCooldownFill');
 
@@ -6828,13 +7012,20 @@
         survivalBarsEl.style.display = gameMode === 'survival' ? 'flex' : 'none';
         if (gameMode !== 'survival') { lastSurvivalBarSig = 'creative'; return; }
         const armorDefCheck = getArmorDefense();
-        const barSig = `${player.health}|${Math.ceil(player.hunger)}|${player.level}|${Math.floor(player.xp * 10)}|${armorDefCheck}|${player.headInWater ? 1 : 0}|${Math.ceil(player.air / 2)}`;
+        const absVal = Math.ceil(player.absorption || 0);
+        const barSig = `${player.health}|${absVal}|${Math.ceil(player.hunger)}|${player.level}|${Math.floor(player.xp * 10)}|${armorDefCheck}|${player.headInWater ? 1 : 0}|${Math.ceil(player.air / 2)}`;
         if (barSig === lastSurvivalBarSig) return;
         lastSurvivalBarSig = barSig;
+        if (lowHpVignetteEl) lowHpVignetteEl.style.opacity = (!player.dead && player.health <= 6) ? String(0.35 + (6 - player.health) * 0.11) : '0';
         let hHtml = '', fHtml = '';
         for (let i = 0; i < 10; i++) {
           const v = player.health - i * 2;
           hHtml += svgHeart(v >= 2 ? 'full' : (v >= 1 ? 'half' : 'empty'));
+        }
+        for (let i = 0; i < Math.ceil(absVal / 2); i++) {
+          const av = absVal - i * 2;
+          const gFill = av >= 2 ? '#facc15' : '#ca8a04';
+          hHtml += `<svg class="mc-icon" viewBox="0 0 13 13"><path d="M2 1h3v1h1v1h1V2h1V1h3v1h1v4h-1v2h-1v1h-1v1H9v1H8v1H5v-1H4v-1H3V9H2V8H1V6H0V2h1V1z" fill="#000"/><path d="M2 2h3v1h1v1h1V3h1V2h3v4h-1v2H9v1H8v1H7v1H6v-1H5V9H4V8H3V6H2V2z" fill="${gFill}"/><rect x="3" y="3" width="1" height="1" fill="#fef9c3"/></svg>`;
         }
         heartsBarEl.innerHTML = hHtml;
         for (let i = 9; i >= 0; i--) {
@@ -6918,6 +7109,11 @@
         }
         if (epf > 0) reduced *= (1 - (epf * 4) / 100);
         reduced = Math.max(0.5, reduced);
+        if (player.absorption > 0) {
+          const soaked = Math.min(player.absorption, reduced);
+          player.absorption -= soaked;
+          reduced -= soaked;
+        }
         player.health = Math.max(0, player.health - reduced);
         player.invulnTimer = 0.5;
         player.hurtTilt = 0.22;
@@ -6985,7 +7181,24 @@
           player.fallPeakY = player.y;
           damagePlayer(4, 'プレイヤーは溶岩遊泳を試みた', false);
         }
-        if (!wasInWater && player.inWater) { playBlockSound(11, 'step'); player.fallPeakY = player.y; }
+        if (!wasInWater && player.inWater) {
+          playBlockSound(11, 'step'); player.fallPeakY = player.y;
+          spawnFxParticles(player.x, player.y + 0.5, player.z, splashFxMat, 8, 2.8, 7.5);
+        }
+        // 金のリンゴ 再生II＆衝撃吸収タイマー
+        if (player.absorptionTimer > 0) {
+          player.absorptionTimer -= dt;
+          if (player.absorptionTimer <= 0) { player.absorption = 0; renderSurvivalBars(); }
+        }
+        if (player.goldenRegenTimer > 0) {
+          player.goldenRegenTimer -= dt;
+          player.goldenRegenTick += dt;
+          if (player.goldenRegenTick >= 1.25) {
+            player.goldenRegenTick = 0;
+            if (player.health < player.maxHealth) { player.health = Math.min(player.maxHealth, player.health + 1); renderSurvivalBars(); }
+          }
+        }
+
 
         const wantSneak = (!!keys['ShiftLeft'] || !!keys['ShiftRight'] || touchState.sneak) && !player.flying;
         const wantSwim = player.inWater && player.sprinting && !player.flying && !wantSneak;
@@ -7478,11 +7691,76 @@
           renderSurvivalBars(); renderHotbar(true); scheduleSave();
           return;
         }
-        // 食料を食べる (リンゴ / ステーキ — 隠し満腹度対応)
-        if (slot && slot.id >= 100 && ITEMS[slot.id] && ITEMS[slot.id].food && gameMode === 'survival' && slot.count > 0 && player.hunger < 20) {
+        // エンダーパール (339): 投擲テレポート
+        if (slot && slot.id === 339 && (gameMode === 'creative' || slot.count > 0)) {
+          const dir = new THREE.Vector3();
+          camera.getWorldDirection(dir);
+          const pm = new THREE.Mesh(pearlGeo, pearlMat);
+          const sx = player.x + dir.x * 0.6, sy = player.y + player.currentEyeHeight - 0.1 + dir.y * 0.6, sz = player.z + dir.z * 0.6;
+          pm.position.set(sx, sy, sz);
+          scene.add(pm);
+          enderPearls.push({ mesh: pm, x: sx, y: sy, z: sz, vx: dir.x * 24, vy: dir.y * 24 + 2.5, vz: dir.z * 24, life: 4.5 });
+          if (gameMode === 'survival') {
+            slot.count--;
+            if (slot.count <= 0) { slot.id = 0; slot.count = 0; }
+            renderHotbar();
+          }
+          triggerSwing(); playTeleportSound();
+          return;
+        }
+        // 骨粉 (342): 苗木の即時成長 / 草ブロックの草花繁茂
+        if (slot && slot.id === 342 && hit && (gameMode === 'creative' || slot.count > 0)) {
+          let grew = false;
+          if (hit.id === 26) {
+            updateBlock(hit.x, hit.y, hit.z, 0);
+            for (let ty = 0; ty < 5; ty++) updateBlock(hit.x, hit.y + ty, hit.z, 5);
+            for (let lx = -2; lx <= 2; lx++) for (let lz = -2; lz <= 2; lz++) for (let ly = 3; ly <= 5; ly++) {
+              if (Math.abs(lx) === 2 && Math.abs(lz) === 2 && ly === 5) continue;
+              if (getBlock(hit.x + lx, hit.y + ly, hit.z + lz) === 0) updateBlock(hit.x + lx, hit.y + ly, hit.z + lz, 7);
+            }
+            grew = true;
+          } else if (hit.id === 1) {
+            for (let dx = -2; dx <= 2; dx++) for (let dz = -2; dz <= 2; dz++) {
+              if (Math.random() < 0.42 && getBlock(hit.x + dx, hit.y, hit.z + dz) === 1 && getBlock(hit.x + dx, hit.y + 1, hit.z + dz) === 0) {
+                const plantId = Math.random() < 0.68 ? 50 : (Math.random() < 0.5 ? 18 : 46);
+                updateBlock(hit.x + dx, hit.y + 1, hit.z + dz, plantId);
+                grew = true;
+              }
+            }
+          }
+          if (grew) {
+            spawnFxParticles(hit.x + 0.5, hit.y + 1.1, hit.z + 0.5, boneMealFxMat, 10, 2.4, 1.5);
+            playBoneMealSound(); triggerSwing();
+            if (gameMode === 'survival') {
+              slot.count--;
+              if (slot.count <= 0) { slot.id = 0; slot.count = 0; }
+              renderHotbar(); scheduleSave();
+            }
+            return;
+          }
+        }
+        // クワ (308..311): 草・土を耕す
+        if (slot && ITEMS[slot.id] && ITEMS[slot.id].toolType === 'hoe' && hit && (hit.id === 1 || hit.id === 2)) {
+          if (getBlock(hit.x, hit.y + 1, hit.z) === 0) {
+            updateBlock(hit.x, hit.y, hit.z, 2);
+            spawnFxParticles(hit.x + 0.5, hit.y + 1.0, hit.z + 0.5, boneMealFxMat, 4, 1.5, 4.0);
+            triggerSwing(); playBlockSound(2, 'place'); damageHeldTool(1);
+            return;
+          }
+        }
+        // 食料を食べる (金のリンゴは満腹でも使用可能＆衝撃吸収+4・再生II付与)
+        const isGoldenApple = slot && slot.id === 333;
+        if (slot && slot.id >= 100 && ITEMS[slot.id] && ITEMS[slot.id].food && gameMode === 'survival' && slot.count > 0 && (player.hunger < 20 || isGoldenApple)) {
           const info = ITEMS[slot.id];
           player.hunger = Math.min(20, player.hunger + info.food);
           player.saturation = Math.min(player.hunger, player.saturation + (info.sat || info.food * 0.6));
+          if (isGoldenApple) {
+            player.absorption = 4;
+            player.absorptionTimer = 120;
+            player.goldenRegenTimer = 5.0;
+            player.goldenRegenTick = 0;
+            showToast('✨ 金のリンゴ: 衝撃吸収II & 再生II');
+          }
           slot.count--;
           if (slot.count <= 0) { slot.id = 0; slot.count = 0; }
           triggerSwing(); playEatSound(); renderSurvivalBars(); renderHotbar(); scheduleSave();
@@ -7688,7 +7966,50 @@
         { label: 'エンチャント台', w: 3, h: 3, pat: [0,48,0, 112,15,112, 15,15,15], out: { id: 46, count: 1 } },
         { label: 'バケツ', w: 3, h: 2, pat: [111,0,111, 0,111,0], out: { id: 139, count: 1 } },
         { label: 'レバー', w: 1, h: 2, pat: [101, 4], out: { id: 63, count: 1 } },
-        { label: 'レッドストーンランプ', w: 3, h: 3, pat: [0,138,0, 138,12,138, 0,138,0], out: { id: 61, count: 1 } }
+        { label: 'レッドストーンランプ', w: 3, h: 3, pat: [0,138,0, 138,12,138, 0,138,0], out: { id: 61, count: 1 } },
+        // --- 追加ブロック＆アイテム用 本家準拠レシピ群 ---
+        { label: '磨かれた花崗岩', w: 2, h: 2, pat: [200,200, 200,200], out: { id: 201, count: 4 } },
+        { label: '磨かれた閃緑岩', w: 2, h: 2, pat: [202,202, 202,202], out: { id: 203, count: 4 } },
+        { label: '磨かれた安山岩', w: 2, h: 2, pat: [204,204, 204,204], out: { id: 205, count: 4 } },
+        { label: '滑らかな砂岩',   w: 2, h: 2, pat: [9,9, 9,9], out: { id: 233, count: 4 } },
+        { label: 'クォーツブロック', w: 2, h: 2, pat: [142,142, 142,142], out: { id: 232, count: 1 } },
+        { label: '鉄ブロック',       w: 3, h: 3, pat: [111,111,111, 111,111,111, 111,111,111], out: { id: 222, count: 1 } },
+        { label: '金ブロック',       w: 3, h: 3, pat: [121,121,121, 121,121,121, 121,121,121], out: { id: 223, count: 1 } },
+        { label: 'ダイヤブロック',   w: 3, h: 3, pat: [112,112,112, 112,112,112, 112,112,112], out: { id: 224, count: 1 } },
+        { label: 'エメラルドブロック', w: 3, h: 3, pat: [143,143,143, 143,143,143, 143,143,143], out: { id: 225, count: 1 } },
+        { label: 'ラピスブロック',   w: 3, h: 3, pat: [144,144,144, 144,144,144, 144,144,144], out: { id: 226, count: 1 } },
+        { label: 'レッドストーンブロック', w: 3, h: 3, pat: [138,138,138, 138,138,138, 138,138,138], out: { id: 227, count: 1 } },
+        { label: '石炭ブロック',     w: 3, h: 3, pat: [109,109,109, 109,109,109, 109,109,109], out: { id: 228, count: 1 } },
+        { label: '銅ブロック',       w: 3, h: 3, pat: [334,334,334, 334,334,334, 334,334,334], out: { id: 229, count: 1 } },
+        { label: '金のツルハシ',     w: 3, h: 3, pat: [121,121,121, 0,101,0, 0,101,0], out: { id: 300, count: 1 } },
+        { label: '金の斧',           w: 2, h: 3, pat: [121,121, 121,101, 0,101], out: { id: 301, count: 1 } },
+        { label: '金のシャベル',     w: 1, h: 3, pat: [121, 101, 101], out: { id: 302, count: 1 } },
+        { label: '金の剣',           w: 1, h: 3, pat: [121, 121, 101], out: { id: 303, count: 1 } },
+        { label: 'ネザライトのツルハシ', w: 2, h: 1, pat: [114, 336], out: { id: 304, count: 1 } },
+        { label: 'ネザライトの剣',   w: 2, h: 1, pat: [118, 336], out: { id: 307, count: 1 } },
+        { label: '木のクワ',         w: 2, h: 3, pat: [6,6, 0,101, 0,101], out: { id: 308, count: 1 } },
+        { label: '石のクワ',         w: 2, h: 3, pat: [4,4, 0,101, 0,101], out: { id: 309, count: 1 } },
+        { label: '鉄のクワ',         w: 2, h: 3, pat: [111,111, 0,101, 0,101], out: { id: 310, count: 1 } },
+        { label: 'ダイヤのクワ',     w: 2, h: 3, pat: [112,112, 0,101, 0,101], out: { id: 311, count: 1 } },
+        { label: '革の帽子',         w: 3, h: 2, pat: [344,344,344, 344,0,344], out: { id: 312, count: 1 } },
+        { label: '革の上着',         w: 3, h: 3, pat: [344,0,344, 344,344,344, 344,344,344], out: { id: 313, count: 1 } },
+        { label: '革のズボン',       w: 3, h: 3, pat: [344,344,344, 344,0,344, 344,0,344], out: { id: 314, count: 1 } },
+        { label: '革のブーツ',       w: 3, h: 2, pat: [344,0,344, 344,0,344], out: { id: 315, count: 1 } },
+        { label: '金のヘルメット',   w: 3, h: 2, pat: [121,121,121, 121,0,121], out: { id: 316, count: 1 } },
+        { label: '金のチェスト',     w: 3, h: 3, pat: [121,0,121, 121,121,121, 121,121,121], out: { id: 317, count: 1 } },
+        { label: '金のレギンス',     w: 3, h: 3, pat: [121,121,121, 121,0,121, 121,0,121], out: { id: 318, count: 1 } },
+        { label: '金のブーツ',       w: 3, h: 2, pat: [121,0,121, 121,0,121], out: { id: 319, count: 1 } },
+        { label: 'ネザライト防具(頭)', w: 2, h: 1, pat: [134, 336], out: { id: 320, count: 1 } },
+        { label: 'ネザライト防具(胴)', w: 2, h: 1, pat: [135, 336], out: { id: 321, count: 1 } },
+        { label: 'ネザライト防具(脚)', w: 2, h: 1, pat: [136, 336], out: { id: 322, count: 1 } },
+        { label: 'ネザライト防具(足)', w: 2, h: 1, pat: [137, 336], out: { id: 323, count: 1 } },
+        { label: '金のリンゴ',       w: 3, h: 3, pat: [121,121,121, 121,108,121, 121,121,121], out: { id: 333, count: 1 } },
+        { label: '金のニンジン',     w: 3, h: 3, pat: [121,121,121, 121,328,121, 121,121,121], out: { id: 329, count: 1 } },
+        { label: '紙',               w: 3, h: 1, pat: [67,67,67], out: { id: 345, count: 3 } },
+        { label: '本',               w: 2, h: 2, pat: [345,345, 345,344], out: { id: 346, count: 1 } },
+        { label: 'コンパス',         w: 3, h: 3, pat: [0,111,0, 111,138,111, 0,111,0], out: { id: 347, count: 1 } },
+        { label: '時計',             w: 3, h: 3, pat: [0,121,0, 121,138,121, 0,121,0], out: { id: 348, count: 1 } },
+        { label: 'ネザライトインゴット', w: 2, h: 2, pat: [337,337, 121,121], out: { id: 336, count: 1 } }
       ];
 
       function evaluateCrafting() {
@@ -7705,8 +8026,21 @@
         }
         if (active.length === 0) return null;
         if (active.length === 1 && active[0] === 5) return { id: 6, count: 4 };
-        if (active.length === 1 && active[0] === 24) return { id: 111, count: 9 };
-        if (active.length === 1 && active[0] === 25) return { id: 112, count: 9 };
+        if (active.length === 1 && active[0] === 218) return { id: 215, count: 4 };
+        if (active.length === 1 && active[0] === 219) return { id: 216, count: 4 };
+        if (active.length === 1 && active[0] === 125) return { id: 342, count: 3 }; // 骨 -> 骨粉x3
+        if (active.length === 1 && active[0] === 340) return { id: 341, count: 2 }; // ブレイズロッド -> パウダーx2
+        if (active.length === 1 && active[0] === 75)  return { id: 330, count: 4 }; // スイカ -> 薄切りx4
+        if (active.length === 1 && active[0] === 24)  return { id: 111, count: 9 };
+        if (active.length === 1 && active[0] === 25)  return { id: 112, count: 9 };
+        if (active.length === 1 && active[0] === 222) return { id: 111, count: 9 };
+        if (active.length === 1 && active[0] === 223) return { id: 121, count: 9 };
+        if (active.length === 1 && active[0] === 224) return { id: 112, count: 9 };
+        if (active.length === 1 && active[0] === 225) return { id: 143, count: 9 };
+        if (active.length === 1 && active[0] === 226) return { id: 144, count: 9 };
+        if (active.length === 1 && active[0] === 227) return { id: 138, count: 9 };
+        if (active.length === 1 && active[0] === 228) return { id: 109, count: 9 };
+        if (active.length === 1 && active[0] === 229) return { id: 334, count: 9 };
 
         const w = maxC - minC + 1, h = maxR - minR + 1;
         const trimmed = [];
@@ -9216,7 +9550,30 @@
           const bName = getCachedBiomeAt(bx, bz);
           const dayNum = Math.floor(worldTicks / 24000) + 1;
           eaglerHudEl.textContent = `FPS: ${currentFps} | Day ${dayNum} | XYZ: ${bx}, ${by}, ${bz} | ${bName}`;
+          // コンパス(347)＆時計(348) 所持時のリアルタイムダイエジェティックHUD
+          const heldS = getHeldSlot();
+          if (toolInfoHudEl) {
+            if (heldS && heldS.id === 347) {
+              const tx = bedSpawn ? bedSpawn.x : 0, tz = bedSpawn ? bedSpawn.z : 0;
+              const dx = tx - player.x, dz = tz - player.z;
+              const dist = Math.round(Math.hypot(dx, dz));
+              const deg = (Math.atan2(dx, -dz) * 180 / Math.PI + 360) % 360;
+              const dirs = ['北', '北東', '東', '南東', '南', '南西', '西', '北西'];
+              const dirLabel = dirs[Math.round(deg / 45) % 8];
+              toolInfoHudEl.textContent = `🧭 ${bedSpawn ? 'ベッド' : 'スポーン地点'}: ${dirLabel}へ ${dist}m`;
+              toolInfoHudEl.style.display = 'block';
+            } else if (heldS && heldS.id === 348) {
+              const hr = Math.floor(((dayTick / 1000) + 6) % 24);
+              const mn = Math.floor(((dayTick % 1000) / 1000) * 60);
+              const phase = (hr >= 6 && hr < 18) ? '☀ 昼' : '🌙 夜';
+              toolInfoHudEl.textContent = `🕒 ${String(hr).padStart(2, '0')}:${String(mn).padStart(2, '0')} (${phase}) ・ Day ${dayNum}`;
+              toolInfoHudEl.style.display = 'block';
+            } else {
+              toolInfoHudEl.style.display = 'none';
+            }
+          }
         }
+        updateAmbientMusic(dt);
 
         flushDirtyChunks(4, 5.5);
         updateF3Overlay(targetHit, now);
